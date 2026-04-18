@@ -371,9 +371,11 @@ describe("ConnectionPool Error Handling", () => {
     await pool.initialize();
 
     const internalPool = (pool as any).pool;
-    vi.spyOn(internalPool, "query").mockRejectedValueOnce(
-      new Error("Query failed"),
-    );
+    const mockConn = await internalPool.getConnection();
+    vi.spyOn(mockConn, "query").mockImplementation(async (sql: string) => {
+      if (sql.includes("SET SESSION")) return [[], []] as any;
+      throw new Error("Query failed");
+    });
 
     await expect(pool.query("SELECT 1")).rejects.toThrow(
       "Query failed: Query failed",
@@ -391,7 +393,8 @@ describe("ConnectionPool Error Handling", () => {
     await pool.initialize();
 
     const internalPool = (pool as any).pool;
-    vi.spyOn(internalPool, "execute").mockRejectedValueOnce(
+    const mockConn = await internalPool.getConnection();
+    vi.spyOn(mockConn, "execute").mockRejectedValueOnce(
       new Error("Execution failed"),
     );
 

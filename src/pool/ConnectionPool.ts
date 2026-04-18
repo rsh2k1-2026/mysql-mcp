@@ -41,6 +41,7 @@ export class ConnectionPool {
     totalQueries: 0,
   };
   private isShuttingDown = false;
+  private initializedConnections = new WeakSet<PoolConnection>();
 
   constructor(config: ConnectionPoolConfig) {
     this.config = config;
@@ -132,6 +133,7 @@ export class ConnectionPool {
 
     try {
       const connection = await this.pool.getConnection();
+      await this.ensureSessionConfig(connection);
       this.stats.active++;
       return connection;
     } catch (error) {
@@ -153,6 +155,20 @@ export class ConnectionPool {
   }
 
   /**
+   * Apply session-level guardrails to a newly acquired connection.
+   * Idempotent per connection via WeakSet — SET SESSION persists for
+   * the connection's lifetime in the mysql2 pool.
+   */
+  private async ensureSessionConfig(
+    connection: PoolConnection,
+  ): Promise<void> {
+    if (this.initializedConnections.has(connection)) return;
+    await connection.query("SET SESSION SQL_SAFE_UPDATES = 1");
+    await connection.query("SET SESSION MAX_EXECUTION_TIME = 30000");
+    this.initializedConnections.add(connection);
+  }
+
+  /**
    * Execute a query using a pooled connection
    * Returns full result tuple [rows, fields] for compatibility with rawQuery
    */
@@ -166,12 +182,15 @@ export class ConnectionPool {
 
     this.stats.totalQueries++;
 
+    const connection = await this.getConnection();
     try {
-      const result = await this.pool.query(sql, params);
+      const result = await connection.query(sql, params);
       return result as [T, mysql.FieldPacket[]];
     } catch (error) {
       const err = error as Error & { code?: string };
       throw new PoolError(`Query failed: ${err.message}`, { sql }, err.code);
+    } finally {
+      this.releaseConnection(connection);
     }
   }
 
@@ -188,8 +207,9 @@ export class ConnectionPool {
 
     this.stats.totalQueries++;
 
+    const connection = await this.getConnection();
     try {
-      const result = await this.pool.execute(
+      const result = await connection.execute(
         sql,
         params as (string | number | null)[],
       );
@@ -197,6 +217,8 @@ export class ConnectionPool {
     } catch (error) {
       const err = error as Error & { code?: string };
       throw new PoolError(`Execute failed: ${err.message}`, { sql }, err.code);
+    } finally {
+      this.releaseConnection(connection);
     }
   }
 
